@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { GoogleGenAI, createPartFromUri, createUserContent } from "@google/genai";
-import { STUDIO_QC_SOP } from "@/lib/sop";
+import { STUDIO_QC_SOP } from "../../../lib/sop";
 
 export const maxDuration = 300; // Allow up to 5 minutes on Vercel Pro (60s on Hobby)
 
