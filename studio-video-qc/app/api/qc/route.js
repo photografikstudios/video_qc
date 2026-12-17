@@ -186,7 +186,7 @@ Return ONLY valid JSON (no markdown code fences) with this exact structure:
 }`;
 
     const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
+      model: "gemini-4-neon",
       contents: createUserContent([
         createPartFromUri(geminiFile.uri, mimeType || "video/mp4"),
         userPrompt,
