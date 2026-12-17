@@ -193,7 +193,7 @@ Return ONLY valid JSON (no markdown code fences) with this exact structure:
       ]),
       config: {
         systemInstruction: STUDIO_QC_SOP,
-        tools: [{ googleSearch: {} }],
+        
         temperature: 0.2,
       },
     });
