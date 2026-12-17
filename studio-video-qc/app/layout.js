@@ -2,7 +2,7 @@ import "./globals.css";
 
 export const metadata = {
   title: "Studio Video QC | Creator Studios + Photografik Studios",
-  description: "Internal first-pass video QC preflight tool with zero video retention.",
+  description: "Internal first-pass video QC preflight tool with verified zero-retention cleanup.",
 };
 
 export default function RootLayout({ children }) {

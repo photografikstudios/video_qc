@@ -1,24 +1,22 @@
 "use client";
 
 import React, { useState, useRef, useEffect } from "react";
+import { upload } from "@vercel/blob/client";
 import {
   Upload,
   Film,
-  FileText,
-  CheckCircle2,
   AlertTriangle,
   XCircle,
-  HelpCircle,
   Download,
-  Trash2,
   ShieldCheck,
+  ShieldAlert,
   Sparkles,
   RefreshCw,
   FolderOpen,
-  Clock,
   Layers,
   Copy,
   Check,
+  FlaskConical,
 } from "lucide-react";
 
 const DEFAULT_PRESETS = [
@@ -26,19 +24,22 @@ const DEFAULT_PRESETS = [
     id: "preset-1",
     name: "Long Island Founders Podcast",
     brand: "Creator Studios",
-    notes: "Verify Long Island town spellings (Sagaponack, Sag Harbor, East Hampton, Westhampton, Westhampton Beach). Keep lower thirds inside 9:16 safe area.",
+    notes:
+      "Verify Long Island town spellings (Sagaponack, Sag Harbor, East Hampton, Westhampton, Westhampton Beach). Keep lower thirds inside 9:16 safe area.",
   },
   {
     id: "preset-2",
     name: "Hamptons Luxury Estates",
     brand: "Photografik Studios",
-    notes: "Property work: verify objective details, street addresses, bedroom/bath counts, and client instructions only. Do not impose podcast editing rules.",
+    notes:
+      "Property work: verify objective details, street addresses, bedroom/bath counts, and client instructions only. Do not impose podcast editing rules.",
   },
   {
     id: "preset-3",
     name: "North Fork Business Spotlight",
     brand: "Creator Studios",
-    notes: "Check restaurant/vineyard official names and host/guest titles against official websites.",
+    notes:
+      "Check restaurant/vineyard official names and host/guest titles against official websites.",
   },
 ];
 
@@ -77,10 +78,10 @@ async function extractThumbnailAndMeta(file) {
     video.src = url;
 
     video.onloadedmetadata = () => {
-      const duration = video.duration || 0;
-      const width = video.videoWidth || 1920;
-      const height = video.videoHeight || 1080;
-      video.currentTime = Math.min(2, duration * 0.15 || 0);
+      const duration = video.duration && isFinite(video.duration) ? video.duration : 5;
+      const width = video.videoWidth || 640;
+      const height = video.videoHeight || 360;
+      video.currentTime = Math.min(1, duration * 0.2 || 0);
 
       video.onseeked = () => {
         const canvas = document.createElement("canvas");
@@ -127,10 +128,14 @@ async function captureStillAtTime(file, timeSeconds) {
     video.src = url;
 
     video.onloadedmetadata = () => {
-      video.currentTime = Math.min(Math.max(0, timeSeconds), video.duration || 0);
+      const dur = video.duration && isFinite(video.duration) ? video.duration : 5;
+      video.currentTime = Math.min(Math.max(0, timeSeconds), dur);
       video.onseeked = () => {
         const canvas = document.createElement("canvas");
-        const scale = Math.min(1, 640 / Math.max(video.videoWidth || 640, video.videoHeight || 360));
+        const scale = Math.min(
+          1,
+          640 / Math.max(video.videoWidth || 640, video.videoHeight || 360)
+        );
         canvas.width = Math.round((video.videoWidth || 640) * scale);
         canvas.height = Math.round((video.videoHeight || 360) * scale);
         const ctx = canvas.getContext("2d");
@@ -144,6 +149,80 @@ async function captureStillAtTime(file, timeSeconds) {
       URL.revokeObjectURL(url);
       resolve(null);
     };
+  });
+}
+
+// Generates a real 4-second synthetic test video (canvas + 440Hz tone) + intentional caption typo
+async function generateSyntheticTestFiles() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 640;
+  canvas.height = 360;
+  const ctx = canvas.getContext("2d");
+
+  const stream = canvas.captureStream(24);
+  const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  gain.gain.value = 0.08;
+  osc.frequency.value = 440;
+  const dest = audioCtx.createMediaStreamDestination();
+  osc.connect(gain);
+  gain.connect(dest);
+  osc.start();
+
+  const combined = new MediaStream([
+    ...stream.getVideoTracks(),
+    ...dest.stream.getAudioTracks(),
+  ]);
+
+  const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp8,opus")
+    ? "video/webm;codecs=vp8,opus"
+    : "video/webm";
+
+  const recorder = new MediaRecorder(combined, { mimeType });
+  const chunks = [];
+  recorder.ondataavailable = (e) => {
+    if (e.data.size > 0) chunks.push(e.data);
+  };
+
+  let frame = 0;
+  const interval = setInterval(() => {
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(0, 0, 640, 360);
+    ctx.fillStyle = "#6366f1";
+    ctx.fillRect(40, 40, 560, 60);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 24px sans-serif";
+    ctx.fillText("SYNTHETIC QC TEST CLIP (NO CLIENT DATA)", 60, 78);
+    ctx.font = "20px monospace";
+    ctx.fillStyle = "#fbbf24";
+    ctx.fillText("Location Lower Third: Sagaponak, NY", 60, 170);
+    ctx.fillStyle = "#94a3b8";
+    ctx.fillText(`Frame ${frame} | 440Hz Test Tone`, 60, 230);
+    frame++;
+  }, 42);
+
+  return new Promise((resolve) => {
+    recorder.onstop = () => {
+      clearInterval(interval);
+      osc.stop();
+      audioCtx.close();
+      const videoBlob = new Blob(chunks, { type: "video/webm" });
+      const videoFile = new File([videoBlob], "synthetic_test_clip_v1.webm", {
+        type: "video/webm",
+      });
+      const srtContent = `1
+00:00:00,000 --> 00:00:04,000
+Welcome to our synthetic studio test filmed in Sagaponak, New York.
+`;
+      const srtFile = new File([srtContent], "synthetic_test_clip_v1.srt", {
+        type: "text/plain",
+      });
+      resolve([videoFile, srtFile]);
+    };
+
+    recorder.start();
+    setTimeout(() => recorder.stop(), 3500);
   });
 }
 
@@ -193,6 +272,7 @@ export default function StudioVideoQCPage() {
   const [activePackageId, setActivePackageId] = useState(null);
   const [activeAssetId, setActiveAssetId] = useState(null);
   const [copied, setCopied] = useState(false);
+  const [generatingSynthetic, setGeneratingSynthetic] = useState(false);
 
   // Package Header State
   const [selectedPreset, setSelectedPreset] = useState(DEFAULT_PRESETS[0].id);
@@ -203,14 +283,14 @@ export default function StudioVideoQCPage() {
   const [passType, setPassType] = useState("PREFLIGHT");
   const [sharedNotes, setSharedNotes] = useState(DEFAULT_PRESETS[0].notes);
 
-  // Staged Queue before running
+  // Staged Queue
   const [stagedAssets, setStagedAssets] = useState([]);
   const [isRunning, setIsRunning] = useState(false);
   const fileInputRef = useRef(null);
 
   useEffect(() => {
     try {
-      const saved = localStorage.getItem("studio_qc_packages_v1");
+      const saved = localStorage.getItem("studio_qc_packages_v2");
       if (saved) {
         const parsed = JSON.parse(saved);
         setPackages(parsed);
@@ -225,7 +305,7 @@ export default function StudioVideoQCPage() {
   const savePackages = (next) => {
     setPackages(next);
     try {
-      localStorage.setItem("studio_qc_packages_v1", JSON.stringify(next));
+      localStorage.setItem("studio_qc_packages_v2", JSON.stringify(next));
     } catch {}
   };
 
@@ -266,11 +346,22 @@ export default function StudioVideoQCPage() {
         captionText: matchedCap?.text || "",
         ...meta,
         queueStatus: "READY",
-        progressText: "Waiting to run",
+        progressText: "Ready to run",
       });
     }
 
     setStagedAssets((prev) => [...prev, ...newStaged]);
+  };
+
+  const handleLoadSyntheticTest = async () => {
+    setGeneratingSynthetic(true);
+    try {
+      const files = await generateSyntheticTestFiles();
+      setGuestOrProperty("Synthetic Pipeline Test (Sagaponack)");
+      await handleFilesSelected(files);
+    } finally {
+      setGeneratingSynthetic(false);
+    }
   };
 
   const runBatchQC = async () => {
@@ -288,47 +379,38 @@ export default function StudioVideoQCPage() {
         );
       };
 
+      let uploadedBlob = null;
+
       try {
-        // Step 1: Request signed resumable upload URL from our Vercel backend
-        updateStage({ queueStatus: "UPLOADING", progressText: "Starting secure Gemini upload..." });
-        const sessionRes = await fetch("/api/upload-session", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            fileName: item.originalFilename,
-            mimeType: item.mimeType,
-            fileSize: item.fileSize,
-          }),
+        // Step 1: Client-direct upload to Private Vercel Blob (supports large videos >4.5MB, no CORS issues)
+        updateStage({
+          queueStatus: "UPLOADING",
+          progressText: "Uploading to temporary private storage (0%)...",
         });
-        const sessionData = await sessionRes.json();
-        if (!sessionRes.ok) throw new Error(sessionData.error || "Upload session failed");
 
-        // Step 2: Upload MP4 directly to Gemini File API (bypasses Vercel 4.5MB limit)
-        updateStage({ progressText: "Uploading MP4 directly to Gemini..." });
-        const uploadRes = await fetch(sessionData.uploadUrl, {
-          method: "POST",
-          headers: {
-            "Content-Length": String(item.fileSize),
-            "X-Goog-Upload-Offset": "0",
-            "X-Goog-Upload-Command": "upload, finalize",
+        uploadedBlob = await upload(item.originalFilename, item.file, {
+          access: "private",
+          handleUploadUrl: "/api/blob-upload",
+          multipart: true,
+          onUploadProgress: (e) => {
+            updateStage({
+              progressText: `Uploading to temporary private storage (${Math.round(e.percentage)}%)...`,
+            });
           },
-          body: item.file,
         });
-        if (!uploadRes.ok) {
-          throw new Error(`Direct upload failed (${uploadRes.status})`);
-        }
-        const uploadedInfo = await uploadRes.json();
-        const fileUri = uploadedInfo.file?.uri;
-        const fileName = uploadedInfo.file?.name;
 
-        // Step 3: Run SOP QC Review on Vercel backend (and auto-delete video afterward)
-        updateStage({ queueStatus: "ANALYZING", progressText: "Running Studio QC SOP + Search grounding..." });
+        // Step 2: Run server-side Gemini SOP QC + guaranteed cleanup
+        updateStage({
+          queueStatus: "ANALYZING",
+          progressText: "Transferring to Gemini & running Studio QC SOP...",
+        });
+
         const qcRes = await fetch("/api/qc", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            fileUri,
-            fileName,
+            blobUrl: uploadedBlob.url,
+            blobPathname: uploadedBlob.pathname,
             mimeType: item.mimeType,
             metadata: {
               passType,
@@ -351,11 +433,59 @@ export default function StudioVideoQCPage() {
             },
           }),
         });
-        const qcData = await qcRes.json();
-        if (!qcRes.ok) throw new Error(qcData.error || "QC review failed");
 
-        // Step 4: Capture lightweight local evidence stills for visual issues before purging local file ref
-        updateStage({ progressText: "Capturing evidence stills & purging video..." });
+        const qcData = await qcRes.json().catch(() => null);
+
+        if (!qcRes.ok || !qcData) {
+          const cleanup = qcData?.cleanup || {
+            blobDeleted: false,
+            geminiDeleted: false,
+            verifiedPurged: false,
+            details: "Server did not confirm cleanup.",
+          };
+
+          // Fallback cleanup if /api/qc timed out before deleting the blob
+          if (!cleanup.blobDeleted && uploadedBlob?.url) {
+            const cleanRes = await fetch("/api/blob-cleanup", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ blobUrl: uploadedBlob.url }),
+            }).catch(() => null);
+            const cleanJson = await cleanRes?.json().catch(() => null);
+            if (cleanJson?.deleted) {
+              cleanup.blobDeleted = true;
+              cleanup.verifiedPurged = cleanup.geminiDeleted !== false;
+              cleanup.details = "Temporary Vercel Blob deleted via fallback cleanup.";
+            }
+          }
+
+          const errMsg = qcData?.error || `QC request failed (HTTP ${qcRes.status})`;
+          updateStage({ queueStatus: "ERROR", progressText: `Failed: ${errMsg}` });
+
+          completedAssets.push({
+            id: item.id,
+            originalFilename: item.originalFilename,
+            version: item.version,
+            assetType: item.assetType,
+            durationFormatted: item.durationFormatted,
+            aspect: item.aspect,
+            thumbnail: item.thumbnail,
+            captionName: item.captionName,
+            failed: true,
+            errorMessage: errMsg,
+            status: "QC FAILED",
+            coverage: "Automated QC did not complete.",
+            notes: [],
+            remainingBlockers: [errMsg],
+            unansweredQuestions: [],
+            nextActor: "Admin / Editor",
+            cleanup,
+          });
+          continue;
+        }
+
+        // Step 3: Capture lightweight local evidence stills for visual issues
+        updateStage({ progressText: "Capturing evidence stills..." });
         const notesWithStills = [];
         for (const n of qcData.notes || []) {
           let still = null;
@@ -364,6 +494,13 @@ export default function StudioVideoQCPage() {
           }
           notesWithStills.push({ ...n, still, resolved: false });
         }
+
+        const cleanup = qcData.cleanup || {
+          blobDeleted: false,
+          geminiDeleted: false,
+          verifiedPurged: false,
+          details: "Cleanup status not returned by server.",
+        };
 
         completedAssets.push({
           id: item.id,
@@ -374,18 +511,51 @@ export default function StudioVideoQCPage() {
           aspect: item.aspect,
           thumbnail: item.thumbnail,
           captionName: item.captionName,
+          failed: false,
           status: qcData.status || "VERIFY WITH PRODUCER",
           coverage: qcData.coverage || "",
           notes: notesWithStills,
           remainingBlockers: qcData.remainingBlockers || [],
           unansweredQuestions: qcData.unansweredQuestions || [],
           nextActor: qcData.nextActor || "Editor",
-          videoPurged: true,
+          cleanup,
         });
 
-        updateStage({ queueStatus: "DONE", progressText: "Complete — video purged" });
+        updateStage({
+          queueStatus: "DONE",
+          progressText: cleanup.verifiedPurged
+            ? "Complete — temporary video confirmed purged"
+            : "Complete — cleanup unconfirmed (check Storage)",
+        });
       } catch (err) {
-        updateStage({ queueStatus: "ERROR", progressText: err.message });
+        // Attempt fallback cleanup if blob was uploaded before a network error
+        const cleanup = {
+          blobDeleted: false,
+          geminiDeleted: null,
+          verifiedPurged: false,
+          details: "Upload did not complete or cleanup was not confirmed.",
+        };
+
+        if (uploadedBlob?.url) {
+          try {
+            const cleanRes = await fetch("/api/blob-cleanup", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ blobUrl: uploadedBlob.url }),
+            });
+            const cleanJson = await cleanRes.json();
+            if (cleanJson?.deleted) {
+              cleanup.blobDeleted = true;
+              cleanup.verifiedPurged = true;
+              cleanup.details = "Temporary Vercel Blob confirmed deleted after error.";
+            }
+          } catch {}
+        } else {
+          cleanup.verifiedPurged = true;
+          cleanup.details = "No temporary video was uploaded to storage.";
+        }
+
+        updateStage({ queueStatus: "ERROR", progressText: `Failed: ${err.message}` });
         completedAssets.push({
           id: item.id,
           originalFilename: item.originalFilename,
@@ -394,13 +564,16 @@ export default function StudioVideoQCPage() {
           durationFormatted: item.durationFormatted,
           aspect: item.aspect,
           thumbnail: item.thumbnail,
-          status: "VERIFY WITH PRODUCER",
-          coverage: `Error during automated pass: ${err.message}`,
+          captionName: item.captionName,
+          failed: true,
+          errorMessage: err.message || "Unexpected upload or network error.",
+          status: "QC FAILED",
+          coverage: "Automated QC did not complete.",
           notes: [],
-          remainingBlockers: [err.message],
+          remainingBlockers: [err.message || "Unexpected error"],
           unansweredQuestions: [],
-          nextActor: "Editor",
-          videoPurged: true,
+          nextActor: "Admin / Editor",
+          cleanup,
         });
       }
     }
@@ -466,24 +639,26 @@ export default function StudioVideoQCPage() {
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
       {/* Top Bar */}
-      <header className="border-b border-zinc-800 bg-zinc-900/70 backdrop-blur px-6 py-4 flex items-center justify-between">
+      <header className="border-b border-zinc-800 bg-zinc-900/70 backdrop-blur px-6 py-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center font-bold text-white">
             QC
           </div>
           <div>
-            <h1 className="font-semibold text-base tracking-tight">
-              STUDIO VIDEO QC
-            </h1>
+            <h1 className="font-semibold text-base tracking-tight">STUDIO VIDEO QC</h1>
             <p className="text-xs text-zinc-400">
-              Creator Studios + Photografik Studios • Zero-Retention Preflight
+              Creator Studios + Photografik Studios • Verified Zero-Retention Preflight
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2 text-xs text-emerald-400 bg-emerald-950/50 border border-emerald-800/60 px-3 py-1.5 rounded-full">
-          <ShieldCheck className="w-4 h-4" />
-          <span>Auto-Purges Videos After Review</span>
-        </div>
+        <button
+          onClick={handleLoadSyntheticTest}
+          disabled={generatingSynthetic || isRunning}
+          className="text-xs bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition"
+        >
+          <FlaskConical className="w-3.5 h-3.5 text-amber-400" />
+          {generatingSynthetic ? "Generating Test Clip..." : "Load Synthetic Test Clip"}
+        </button>
       </header>
 
       <main className="max-w-7xl w-full mx-auto p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 flex-1">
@@ -545,7 +720,9 @@ export default function StudioVideoQCPage() {
               </div>
 
               <div className="col-span-2">
-                <label className="text-xs text-zinc-400 block mb-1">Guest Name or Property Address</label>
+                <label className="text-xs text-zinc-400 block mb-1">
+                  Guest Name or Property Address
+                </label>
                 <input
                   type="text"
                   placeholder="e.g. Dr. Sarah Chen / 142 Main St, Sag Harbor"
@@ -583,7 +760,7 @@ export default function StudioVideoQCPage() {
                 Drop Full Episode + Clips + .SRT/.VTT files together
               </p>
               <p className="text-xs text-zinc-500 mt-1">
-                Auto-pairs captions by filename • Auto-detects version & asset type
+                Supports large videos via private Vercel Blob • Auto-pairs captions by filename
               </p>
               <input
                 ref={fileInputRef}
@@ -632,7 +809,13 @@ export default function StudioVideoQCPage() {
                           {a.assetType} • {a.version} • {a.durationFormatted}
                           {a.captionName ? " • Caption Paired" : ""}
                         </p>
-                        <p className="text-[11px] text-indigo-400 truncate">{a.progressText}</p>
+                        <p
+                          className={`text-[11px] truncate ${
+                            a.queueStatus === "ERROR" ? "text-red-400" : "text-indigo-400"
+                          }`}
+                        >
+                          {a.progressText}
+                        </p>
                       </div>
                     </div>
                   ))}
@@ -651,7 +834,8 @@ export default function StudioVideoQCPage() {
                   ) : (
                     <>
                       <Sparkles className="w-4 h-4" />
-                      Run Batch QC ({stagedAssets.length} {stagedAssets.length === 1 ? "File" : "Files"})
+                      Run Batch QC ({stagedAssets.length}{" "}
+                      {stagedAssets.length === 1 ? "File" : "Files"})
                     </>
                   )}
                 </button>
@@ -659,7 +843,7 @@ export default function StudioVideoQCPage() {
             )}
           </div>
 
-          {/* Saved QC History (Thumbnails + Notes Only) */}
+          {/* Saved QC History */}
           <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-3">
             <h2 className="font-semibold text-sm uppercase tracking-wider text-zinc-300 flex items-center gap-2">
               <FolderOpen className="w-4 h-4 text-indigo-400" />
@@ -667,7 +851,8 @@ export default function StudioVideoQCPage() {
             </h2>
             {packages.length === 0 ? (
               <p className="text-xs text-zinc-500">
-                No completed QC packages yet. Upload a clip or episode package above to start.
+                No completed QC packages yet. Click "Load Synthetic Test Clip" above to verify the
+                pipeline first.
               </p>
             ) : (
               <div className="space-y-2 max-h-64 overflow-y-auto">
@@ -698,31 +883,32 @@ export default function StudioVideoQCPage() {
           </div>
         </section>
 
-        {/* Right Column: Active QC Report & NLE Exports */}
+        {/* Right Column: Active QC Report */}
         <section className="lg:col-span-7">
           {!activePackage || !activeAsset ? (
             <div className="h-full min-h-[420px] bg-zinc-900/50 border border-zinc-800 border-dashed rounded-xl flex flex-col items-center justify-center text-center p-8">
               <Film className="w-10 h-10 text-zinc-600 mb-3" />
               <h3 className="text-base font-medium text-zinc-300">No QC Report Selected</h3>
               <p className="text-xs text-zinc-500 max-w-sm mt-1">
-                Drop an MP4 (plus optional .srt/.vtt) on the left to run your Studio Video QC SOP.
-                Only the thumbnail, evidence stills, and timestamped notes are saved.
+                Click "Load Synthetic Test Clip" in the top right to test upload, Gemini analysis,
+                and verified deletion before using client footage.
               </p>
             </div>
           ) : (
             <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 space-y-5">
-              {/* Asset Tabs inside Package */}
+              {/* Asset Tabs */}
               <div className="flex items-center gap-2 overflow-x-auto pb-2 border-b border-zinc-800">
                 {activePackage.assets.map((a) => (
                   <button
                     key={a.id}
                     onClick={() => setActiveAssetId(a.id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap border transition ${
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap border transition flex items-center gap-1.5 ${
                       a.id === activeAsset.id
                         ? "bg-indigo-600 text-white border-indigo-500"
                         : "bg-zinc-950 text-zinc-400 border-zinc-800 hover:text-zinc-200"
                     }`}
                   >
+                    {a.failed && <XCircle className="w-3.5 h-3.5 text-red-300" />}
                     {a.originalFilename} ({a.version})
                   </button>
                 ))}
@@ -741,121 +927,162 @@ export default function StudioVideoQCPage() {
                   <div className="flex flex-wrap items-center gap-2">
                     <span
                       className={`text-xs font-bold px-2.5 py-1 rounded-full ${
-                        activeAsset.status === "READY FOR HUMAN QC"
+                        activeAsset.failed
+                          ? "bg-red-950 text-red-200 border border-red-600"
+                          : activeAsset.status === "READY FOR HUMAN QC"
                           ? "bg-emerald-950 text-emerald-300 border border-emerald-700"
                           : activeAsset.status === "FIX BEFORE HANDOFF"
                           ? "bg-red-950 text-red-300 border border-red-700"
                           : "bg-amber-950 text-amber-300 border border-amber-700"
                       }`}
                     >
-                      {activeAsset.status}
+                      {activeAsset.failed ? "QC FAILED" : activeAsset.status}
                     </span>
                     <span className="text-xs text-zinc-400">
-                      {activePackage.passType} • {activeAsset.assetType} • {activeAsset.durationFormatted}
+                      {activePackage.passType} • {activeAsset.assetType} •{" "}
+                      {activeAsset.durationFormatted}
                     </span>
                   </div>
                   <p className="text-xs text-zinc-400">{activeAsset.coverage}</p>
 
-                  {/* Action Buttons */}
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    <button
-                      onClick={() => exportPremiereCSV(activeAsset.originalFilename, activeAsset.notes)}
-                      className="text-xs bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 rounded-md flex items-center gap-1.5"
-                    >
-                      <Download className="w-3.5 h-3.5" /> Premiere .CSV
-                    </button>
-                    <button
-                      onClick={() => exportResolveEDL(activeAsset.originalFilename, activeAsset.notes)}
-                      className="text-xs bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 rounded-md flex items-center gap-1.5"
-                    >
-                      <Download className="w-3.5 h-3.5" /> Resolve .EDL
-                    </button>
-                    <button
-                      onClick={copySOPNotes}
-                      className="text-xs bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 rounded-md flex items-center gap-1.5"
-                    >
-                      {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      {copied ? "Copied SOP Notes" : "Copy SOP Text"}
-                    </button>
-                  </div>
+                  {!activeAsset.failed && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <button
+                        onClick={() =>
+                          exportPremiereCSV(activeAsset.originalFilename, activeAsset.notes)
+                        }
+                        className="text-xs bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 rounded-md flex items-center gap-1.5"
+                      >
+                        <Download className="w-3.5 h-3.5" /> Premiere .CSV
+                      </button>
+                      <button
+                        onClick={() =>
+                          exportResolveEDL(activeAsset.originalFilename, activeAsset.notes)
+                        }
+                        className="text-xs bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 rounded-md flex items-center gap-1.5"
+                      >
+                        <Download className="w-3.5 h-3.5" /> Resolve .EDL
+                      </button>
+                      <button
+                        onClick={copySOPNotes}
+                        className="text-xs bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 rounded-md flex items-center gap-1.5"
+                      >
+                        {copied ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        {copied ? "Copied SOP Notes" : "Copy SOP Text"}
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {/* Actionable Notes Checklist */}
-              <div className="space-y-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                  Actionable Notes ({activeAsset.notes.length})
-                </h3>
-                {activeAsset.notes.length === 0 ? (
-                  <p className="text-sm text-emerald-400 bg-emerald-950/30 border border-emerald-800/50 rounded-lg p-4">
-                    No issues found in the checks listed.
+              {/* FAILED STATE vs ACTIONABLE NOTES */}
+              {activeAsset.failed ? (
+                <div className="bg-red-950/40 border border-red-700/70 rounded-xl p-4 space-y-2">
+                  <div className="flex items-center gap-2 text-red-300 font-semibold text-sm">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>QC Check Failed — Video Was Not Reviewed</span>
+                  </div>
+                  <p className="text-xs text-red-200 font-mono break-words">
+                    {activeAsset.errorMessage}
                   </p>
-                ) : (
-                  activeAsset.notes.map((n) => (
-                    <div
-                      key={n.id}
-                      className={`p-3.5 rounded-lg border transition ${
-                        n.resolved
-                          ? "bg-zinc-950/40 border-zinc-800/60 opacity-60"
-                          : "bg-zinc-950 border-zinc-800"
-                      }`}
-                    >
-                      <div className="flex items-start gap-3">
-                        <input
-                          type="checkbox"
-                          checked={!!n.resolved}
-                          onChange={() =>
-                            toggleNoteResolved(activePackage.id, activeAsset.id, n.id)
-                          }
-                          className="mt-1 accent-indigo-500"
-                        />
-                        <div className="flex-1 space-y-1.5">
-                          <div className="flex flex-wrap items-center gap-2 text-xs">
-                            <span className="font-mono text-indigo-400">
-                              {n.startTime}–{n.endTime}
-                            </span>
-                            <span
-                              className={`font-bold px-2 py-0.5 rounded text-[10px] ${
-                                n.severity === "BLOCKER"
-                                  ? "bg-red-950 text-red-300"
-                                  : n.severity === "FIX"
-                                  ? "bg-amber-950 text-amber-300"
-                                  : n.severity === "VERIFY"
-                                  ? "bg-purple-950 text-purple-300"
-                                  : "bg-zinc-800 text-zinc-300"
-                              }`}
-                            >
-                              {n.severity}
-                            </span>
-                            <span className="text-zinc-500">{n.category}</span>
-                          </div>
-                          <p className="text-sm text-zinc-100">{n.issue}</p>
-                          <p className="text-xs text-emerald-300">
-                            <span className="font-semibold">Fix:</span> {n.action}
-                          </p>
-                          {n.evidence && (
-                            <p className="text-[11px] text-zinc-400 break-all">
-                              Evidence: {n.evidence}
+                  <p className="text-xs text-zinc-400">
+                    Check your Vercel Deployment Logs and confirm both{" "}
+                    <code className="text-zinc-200">BLOB_READ_WRITE_TOKEN</code> and{" "}
+                    <code className="text-zinc-200">GEMINI_API_KEY</code> are set in Vercel.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                    Actionable Notes ({activeAsset.notes.length})
+                  </h3>
+                  {activeAsset.notes.length === 0 ? (
+                    <p className="text-sm text-emerald-400 bg-emerald-950/30 border border-emerald-800/50 rounded-lg p-4">
+                      No issues found in the checks listed.
+                    </p>
+                  ) : (
+                    activeAsset.notes.map((n) => (
+                      <div
+                        key={n.id}
+                        className={`p-3.5 rounded-lg border transition ${
+                          n.resolved
+                            ? "bg-zinc-950/40 border-zinc-800/60 opacity-60"
+                            : "bg-zinc-950 border-zinc-800"
+                        }`}
+                      >
+                        <div className="flex items-start gap-3">
+                          <input
+                            type="checkbox"
+                            checked={!!n.resolved}
+                            onChange={() =>
+                              toggleNoteResolved(activePackage.id, activeAsset.id, n.id)
+                            }
+                            className="mt-1 accent-indigo-500"
+                          />
+                          <div className="flex-1 space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="font-mono text-indigo-400">
+                                {n.startTime}–{n.endTime}
+                              </span>
+                              <span
+                                className={`font-bold px-2 py-0.5 rounded text-[10px] ${
+                                  n.severity === "BLOCKER"
+                                    ? "bg-red-950 text-red-300"
+                                    : n.severity === "FIX"
+                                    ? "bg-amber-950 text-amber-300"
+                                    : n.severity === "VERIFY"
+                                    ? "bg-purple-950 text-purple-300"
+                                    : "bg-zinc-800 text-zinc-300"
+                                }`}
+                              >
+                                {n.severity}
+                              </span>
+                              <span className="text-zinc-500">{n.category}</span>
+                            </div>
+                            <p className="text-sm text-zinc-100">{n.issue}</p>
+                            <p className="text-xs text-emerald-300">
+                              <span className="font-semibold">Fix:</span> {n.action}
                             </p>
-                          )}
-                          {n.still && (
-                            <img
-                              src={n.still}
-                              alt="Evidence still"
-                              className="mt-2 rounded border border-zinc-700 max-h-40 object-contain"
-                            />
-                          )}
+                            {n.evidence && (
+                              <p className="text-[11px] text-zinc-400 break-all">
+                                Evidence: {n.evidence}
+                              </p>
+                            )}
+                            {n.still && (
+                              <img
+                                src={n.still}
+                                alt="Evidence still"
+                                className="mt-2 rounded border border-zinc-700 max-h-40 object-contain"
+                              />
+                            )}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  ))
-                )}
-              </div>
+                    ))
+                  )}
+                </div>
+              )}
 
-              {/* Footer: Next Actor */}
-              <div className="border-t border-zinc-800 pt-3 flex items-center justify-between text-xs text-zinc-400">
-                <span>Next to act: <strong className="text-zinc-200">{activeAsset.nextActor}</strong></span>
-                <span className="text-emerald-400">Source video purged from temporary API storage</span>
+              {/* Verified Cleanup Status Footer */}
+              <div className="border-t border-zinc-800 pt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-zinc-400">
+                  Next to act: <strong className="text-zinc-200">{activeAsset.nextActor}</strong>
+                </span>
+                {activeAsset.cleanup?.verifiedPurged ? (
+                  <span className="text-emerald-400 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4" />
+                    {activeAsset.cleanup.details}
+                  </span>
+                ) : (
+                  <span className="text-amber-400 flex items-center gap-1.5">
+                    <ShieldAlert className="w-4 h-4" />
+                    Cleanup unconfirmed: {activeAsset.cleanup?.details || "Check Vercel Storage"}
+                  </span>
+                )}
               </div>
             </div>
           )}
