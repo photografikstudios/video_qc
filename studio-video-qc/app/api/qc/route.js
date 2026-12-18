@@ -261,6 +261,7 @@ Return ONLY valid JSON (no markdown code fences) with this exact structure:
       },
     });
   } catch (err) {
+    console.error("QC failure frames", String(err?.stack || "").split("\n").slice(1).join("\n").replace(/https?:\/\/\S+/g, "[url]"));
     // Cleanup on failure as well
     if (geminiFileName) {
       try {
