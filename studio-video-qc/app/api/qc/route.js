@@ -48,21 +48,16 @@ async function uploadStreamToGemini({ apiKey, stream, mimeType, displayName, con
     throw new Error("Gemini did not return an upload URL.");
   }
 
-  // Read stream into Buffer for reliable Node fetch upload
-  const chunks = [];
-  for await (const chunk of stream) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  const fileBuffer = Buffer.concat(chunks);
+  if (!Number.isSafeInteger(contentLength) || contentLength <= 0) throw new Error("Temporary video size is unavailable.");
 
   const uploadRes = await fetch(uploadUrl, {
     method: "POST",
     headers: {
-      "Content-Length": String(fileBuffer.length),
+      "Content-Length": String(contentLength),
       "X-Goog-Upload-Offset": "0",
       "X-Goog-Upload-Command": "upload, finalize",
     },
-    body: fileBuffer,
+    body: stream, duplex: "half",
   });
 
   if (!uploadRes.ok) {
